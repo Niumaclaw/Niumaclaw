@@ -81,3 +81,11 @@ nuget/
 
 # 配置文件（敏感信息）
 team_config.json
+
+# 构建产物 / 发布包 / 缓存 / 视频素材（不入库）
+artifacts/
+publish/
+videos/
+downloads/niumaclaw-*
+*.tar.gz
+.DS_Store

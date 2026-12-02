@@ -2180,6 +2180,10 @@
                 gate.style.display = 'none';
             }
         }
+        function isAccountAuthenticated() {
+            if (window.__logoutInProgress) return false;
+            return !!window.currentAccount?.authenticated || !!window.__INITIAL_ACCOUNT__?.authenticated;
+        }
         let authPanel = 'login';
         let authLoginMode = 'code';
         function authErrorText(error) {
@@ -2381,7 +2385,11 @@
             }
         }
         async function logoutAccount() {
-            await nativeFetch('/api/auth/logout', { method: 'POST' });
+            window.__logoutInProgress = true;
+            window.currentAccount = null;
+            window.__INITIAL_ACCOUNT__ = { authenticated: false };
+            applyAccountUi({ authenticated: false });
+            await nativeFetch('/api/auth/logout', { method: 'POST', body: '' });
             location.reload();
         }
         const DEFAULT_ACCOUNT_AVATARS = [
@@ -2488,7 +2496,7 @@
             document.getElementById('profileStatus').textContent = res.ok ? '已保存' : (data.error || '保存失败');
             if (res.ok) { window.currentAccount = data; applyAccountUi(data); }
         }
-        checkAccountSession();
+        window.accountSessionReady = checkAccountSession();
     </script>
 
     <script>
@@ -4513,6 +4521,16 @@
         }
 
         async function refreshRoutineManager() {
+            if (!isAccountAuthenticated()) {
+                routineManagerCache = [];
+                routineHistoryCache = [];
+                heartbeatCache = {};
+                renderRoutineList(routineManagerCache);
+                renderRoutineHistory(routineHistoryCache);
+                renderHeartbeatSummary(heartbeatCache);
+                renderRoutineAlerts([]);
+                return routineManagerCache;
+            }
             const [routineRes, historyRes, heartbeatRes, alertRes] = await Promise.all([
                 fetch('/api/routines'),
                 fetch('/api/routines/history'),
@@ -5121,7 +5139,7 @@ async function runDemoWebsiteTask(trigger) {
         trigger.innerHTML = '生成中...';
     }
     try {
-        const res = await fetch('/api/demo/website-task', { method: 'POST' });
+        const res = await fetch('/api/demo/website-task', { method: 'POST', body: '' });
         const rawText = await res.text();
         const data = parseLooseJsonObjectFromText(rawText) || {};
         if (!res.ok) {
@@ -5420,6 +5438,11 @@ function getDeskHealthSummary(heartbeatStatus, heartbeatMessage) {
 }
 
 async function refreshNodeDiagnosis(force = false) {
+    if (!isAccountAuthenticated()) {
+        nodeDiagnosisCache = {};
+        nodeDiagnosisLastFetchedAt = Date.now();
+        return nodeDiagnosisCache;
+    }
     if (!force && Date.now() - nodeDiagnosisLastFetchedAt < 10000) return nodeDiagnosisCache || {};
     try {
         const res = await fetch('/api/nodes/diagnose');
@@ -9675,6 +9698,11 @@ function updateHeaderSidePanel(metrics, config = {}, alerts = [], routines = [],
 async function refreshControlPlaneOverview() {
     const strip = document.getElementById('controlPlaneOverviewStrip');
     if (!strip) return;
+    if (!window.currentAccount?.authenticated && !window.__INITIAL_ACCOUNT__?.authenticated) {
+        strip.innerHTML = '';
+        updateHeaderAccountMeta(window.currentAccount, window.teamConfig);
+        return;
+    }
     const safeText = value => String(value ?? '')
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
@@ -9721,6 +9749,11 @@ async function refreshControlPlaneOverview() {
 window.addEventListener('load', async () => {
     placeAccountBarInHeader();
     const guideDiv = document.getElementById('onboardingGuide');
+    await (window.accountSessionReady || Promise.resolve()).catch(() => {});
+    if (!window.currentAccount?.authenticated) {
+        requestAnimationFrame(syncGuideRightHeight);
+        return;
+    }
 
     try {
         const cfg = await fetchTeamConfigNoStore(2);
@@ -12493,7 +12526,7 @@ async function resetAgentNodeToken(event, empName, nodeId) {
     });
     if (!ok) return;
     try {
-        const res = await fetch(`/api/agent-nodes/${encodeURIComponent(nodeId)}/reset-token`, { method: 'POST' });
+        const res = await fetch(`/api/agent-nodes/${encodeURIComponent(nodeId)}/reset-token`, { method: 'POST', body: '' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '重置 token 失败');
         if (data.token) {
@@ -12522,7 +12555,7 @@ async function unbindAgentNode(event, empName, nodeId) {
     });
     if (!ok) return;
     try {
-        const res = await fetch(`/api/agent-nodes/${encodeURIComponent(nodeId)}/unbind`, { method: 'POST' });
+        const res = await fetch(`/api/agent-nodes/${encodeURIComponent(nodeId)}/unbind`, { method: 'POST', body: '' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '解绑节点失败');
         try {
@@ -12908,7 +12941,7 @@ async function clearAllMemory() {
         buttonTone: 'error'
     })) return;
     try {
-        const res = await fetch('/api/clearall', { method: 'POST' });
+        const res = await fetch('/api/clearall', { method: 'POST', body: '' });
         if (res.ok) {
             const data = await res.json();
             alert(`已清空 ${data.cleared} 位员工的记忆。`);
@@ -13356,6 +13389,10 @@ function renderDeskAlertActionMenu(context) {
 
 function openDeskAlertActions(empName) {
     const targetName = String(empName || '').trim();
+    if (!isAccountAuthenticated()) {
+        showAuthGate();
+        return;
+    }
     if (!targetName) return;
     Promise.all([
         fetch('/api/alerts').then(res => res.ok ? res.json() : []),
@@ -13567,6 +13604,10 @@ let deskStatusPollInFlight = false;
 let lastDeskTaskBadgePollAt = 0;
 
 async function pollDeskStatuses() {
+    if (!isAccountAuthenticated()) {
+        updateDeskAlertBadge([]);
+        return;
+    }
     if (deskStatusPollInFlight) return;
     deskStatusPollInFlight = true;
     const desks = document.querySelectorAll('.company-card.at-work');
@@ -13803,7 +13844,7 @@ setInterval(() => pollDeskStatuses().catch(() => {}), 10000);
                 buttonTone: 'error'
             })) return;
             try {
-                const res = await fetch('/api/bankruptcy', { method: 'POST' });
+                const res = await fetch('/api/bankruptcy', { method: 'POST', body: '' });
                 if (res.ok) {
                     alert('公司已清空，页面将重新加载。');
                     location.reload();

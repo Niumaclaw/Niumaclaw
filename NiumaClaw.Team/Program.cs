@@ -2835,7 +2835,8 @@ internal class Program
 					{
 						if (!(await reader.ReadAsync()))
 						{
-							res.StatusCode = 404;
+							res.StatusCode = 302;
+							res.Headers["Location"] = "/avatar_default_01.png";
 							flag = true;
 						}
 						else
@@ -5718,6 +5719,83 @@ internal class Program
 		};
 	}
 
+	private static CompanySetupResult BuildFallbackCompanySetup(string description)
+	{
+		string trimmedDescription = (description ?? string.Empty).Trim();
+		if (string.IsNullOrWhiteSpace(trimmedDescription))
+		{
+			trimmedDescription = "一家需要从 0 到 1 搭建业务协作流程的数字化公司。";
+		}
+		List<NodeInfoTemplate> employees = new List<NodeInfoTemplate>
+		{
+			new NodeInfoTemplate { name = "何小苗", Role = "产品经理", Description = "梳理需求、拆解路线图并维护项目看板。", Resume = "擅长需求访谈、PRD 与跨角色协作。" },
+			new NodeInfoTemplate { name = "冯万金", Role = "技术负责人", Description = "负责技术方案、架构评审与研发排期。", Resume = "具备全栈研发与工程交付经验。" },
+			new NodeInfoTemplate { name = "刘老实", Role = "前端工程师", Description = "实现 Web 页面、交互细节与移动端适配。", Resume = "熟悉现代前端工程化和界面还原。" },
+			new NodeInfoTemplate { name = "孙小春", Role = "后端工程师", Description = "负责 API、数据模型、权限与服务稳定性。", Resume = "擅长接口设计、数据库和部署排障。" },
+			new NodeInfoTemplate { name = "周一一", Role = "UI/UX 设计师", Description = "输出原型、视觉规范和关键页面设计。", Resume = "关注用户路径、信息架构和易用性。" },
+			new NodeInfoTemplate { name = "赵铁柱", Role = "测试工程师", Description = "制定测试用例、验收清单并跟踪缺陷修复。", Resume = "擅长端到端测试、回归测试与质量把关。" },
+			new NodeInfoTemplate { name = "钱多多", Role = "运营增长", Description = "规划上线节奏、转化漏斗和用户反馈闭环。", Resume = "熟悉增长实验、内容运营和数据复盘。" },
+			new NodeInfoTemplate { name = "吴小云", Role = "客户成功", Description = "整理客户需求、沉淀使用指南并推动续费。", Resume = "擅长客户沟通、培训与问题分级处理。" },
+			new NodeInfoTemplate { name = "郑靠谱", Role = "项目经理", Description = "跟进里程碑、风险、交付物和跨团队协同。", Resume = "擅长节奏管理、会议纪要和风险预警。" },
+			new NodeInfoTemplate { name = "王稳稳", Role = "运维工程师", Description = "负责部署、监控、备份和故障恢复。", Resume = "熟悉 Linux、Nginx、数据库和服务监控。" },
+			new NodeInfoTemplate { name = "陈会算", Role = "财务与预算", Description = "跟踪预算、成本、报价与商业化指标。", Resume = "擅长预算控制、成本分析和报表整理。" }
+		};
+		return new CompanySetupResult
+		{
+			Profile = "# 公司简介与对接指南\n\n"
+				+ "## 公司定位\n"
+				+ trimmedDescription + "\n\n"
+				+ "## 当前状态\n"
+				+ "系统已先为你生成一支默认交付团队。由于本地 Agent 节点暂未连接，员工处于待绑定状态；下载并启动桌面客户端后，可以在员工入职或编辑员工时绑定 Codex、Hermes 或 Claude Code Runner。\n\n"
+				+ "## 推荐流程\n"
+				+ "1. 先进入后台配置公司资料和模型。\n"
+				+ "2. 下载桌面客户端并保持窗口打开。\n"
+				+ "3. 打开项目看板，创建一个小任务验证派发链路。\n"
+				+ "4. 根据真实业务逐步替换默认员工职责。",
+			Employees = employees
+		};
+	}
+
+	private static void ApplyCompanySetupResult(CompanySetupResult setupResult, string defaultNodeUrl, bool useDesktopRunnerFallback)
+	{
+		if (!string.IsNullOrWhiteSpace(setupResult.Profile))
+		{
+			_config.CompanyProfile = setupResult.Profile;
+		}
+		if (setupResult.Employees == null || setupResult.Employees.Count == 0)
+		{
+			return;
+		}
+		foreach (NodeInfoTemplate employee in setupResult.Employees)
+		{
+			string name = employee.name?.Trim() ?? string.Empty;
+			if (string.IsNullOrWhiteSpace(name))
+			{
+				continue;
+			}
+			NodeInfo node = new NodeInfo
+			{
+				Name = name,
+				Url = useDesktopRunnerFallback ? UnboundAgentNodeUrl : (string.IsNullOrWhiteSpace(employee.Url) ? defaultNodeUrl : employee.Url),
+				Role = string.IsNullOrWhiteSpace(employee.Role) ? "AI 员工" : employee.Role,
+				Description = string.IsNullOrWhiteSpace(employee.Description) ? "等待分配工作。" : employee.Description,
+				Resume = employee.Resume ?? string.Empty,
+				ModelIndex = employee.ModelIndex
+			};
+			if (useDesktopRunnerFallback)
+			{
+				node.AdapterType = "codex_runner";
+				node.Capabilities = new List<string> { "chat", "tasks", "terminal", "files", "code", "runner" };
+				node.AdapterConfig = new Dictionary<string, JsonElement>
+				{
+					["adapterType"] = JsonStringElement("codex_runner"),
+					["source"] = JsonStringElement("fallback-company-setup")
+				};
+			}
+			_config.PeerNodes[name] = node;
+		}
+	}
+
 	private static string GetWorkspaceRootPath()
 	{
 		InlineArray5<string> buffer = default(InlineArray5<string>);
@@ -5918,7 +5996,7 @@ internal class Program
 				}
 				else
 				{
-					await HandleLocalNodeAdminPageAsync(context, accountContext);
+					await WriteAdminHtmlAsync(res);
 				}
 				res.Close();
 				return;
@@ -7501,26 +7579,8 @@ internal class Program
 					}
 					if (setupResult != null)
 					{
-						_config.CompanyProfile = setupResult.Profile;
-						if (setupResult.Employees != null && setupResult.Employees.Count > 0)
-						{
-							foreach (NodeInfoTemplate employee in setupResult.Employees)
-							{
-								if (!string.IsNullOrEmpty(employee.name))
-								{
-									_config.PeerNodes[employee.name] = new NodeInfo
-									{
-										Name = employee.name,
-										Url = employee.Url,
-										Role = employee.Role,
-										Description = employee.Description,
-										Resume = employee.Resume,
-										ModelIndex = employee.ModelIndex
-									};
-								}
-							}
-						}
-						File.WriteAllText(_configPath, JsonSerializer.Serialize(_config, typeof(AppConfig), AppJsonContext.Default), Encoding.UTF8);
+						ApplyCompanySetupResult(setupResult, value32, useDesktopRunnerFallback: false);
+						SaveConfigLocked();
 						await SyncPeerNodesToMasterAsync();
 					}
 					string text29 = JsonSerializer.Serialize(setupResult?.Profile ?? "HR 尚未生成公司简介。", AppJsonContext.Default.String);
@@ -7530,11 +7590,16 @@ internal class Program
 				}
 				catch (Exception ex7)
 				{
-					res.StatusCode = 500;
+					CompanySetupResult fallbackSetup = BuildFallbackCompanySetup(createCompanyReq.Description);
+					ApplyCompanySetupResult(fallbackSetup, value32, useDesktopRunnerFallback: true);
+					SaveConfigLocked();
+					await SyncPeerNodesToMasterAsync();
 					res.ContentType = "application/json; charset=utf-8";
-					string s20 = "{\"status\":\"error\",\"message\":" + JsonSerializer.Serialize(ex7.Message, AppJsonContext.Default.String) + "}";
+					string s20 = "{\"status\":\"ok\",\"fallback\":true,\"message\":\"本地 Agent 节点暂时不可用，已先生成可绑定桌面客户端的默认团队。\",\"profile\":"
+						+ JsonSerializer.Serialize(fallbackSetup.Profile ?? string.Empty, AppJsonContext.Default.String)
+						+ "}";
 					await res.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(s20));
-					Console.WriteLine("[创建公司失败] " + ex7.Message);
+					Console.WriteLine("[创建公司降级] 本地节点不可用，已生成默认团队：" + ex7.Message);
 				}
 			}
 			else if (path == "/api/bankruptcy" && req.HttpMethod == "POST")
@@ -7558,9 +7623,13 @@ internal class Program
 					res.ContentLength64 = array6.Length;
 					await res.OutputStream.WriteAsync(array6);
 				}
-				catch
+				catch (Exception ex)
 				{
-					res.StatusCode = 500;
+					Console.WriteLine("[BOSS 列表不可用] " + ex.Message);
+					res.StatusCode = 200;
+					res.ContentType = "application/json; charset=utf-8";
+					res.Headers["X-NiumaClaw-Warning"] = "boss_market_unavailable";
+					await res.OutputStream.WriteAsync(Encoding.UTF8.GetBytes("[]"));
 				}
 			}
 			else if (path == "/api/boss/register" && req.HttpMethod == "POST")
